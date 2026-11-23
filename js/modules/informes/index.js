@@ -120,6 +120,35 @@ async function infCostosMes(ctx) {
   };
 }
 
+async function infResultatMes({ any }) {
+  const [cost, ing] = await Promise.all([
+    dadesCostos({ any, activitat: '' }),
+    llegeixTot(() => supabase.from('gaco_informe_ingressos').select('mes, import').eq('exercici', any)),
+  ]);
+  const c = Array(12).fill(0);
+  const i = Array(12).fill(0);
+  for (const d of cost.filter((x) => x.tipus_concepte === 'despesa')) c[Number(String(d.mes).slice(5, 7)) - 1] += Number(d.import);
+  for (const d of ing) i[Number(String(d.mes).slice(5, 7)) - 1] += Number(d.import);
+  let acum = 0;
+  const files = c.map((v, k) => {
+    const res = i[k] - v;
+    acum += res;
+    return { cel: [cap(MESOS[k]), fImport(r2(i[k])), fImport(r2(v)), fImport(r2(res)), fImport(r2(acum))] };
+  });
+  const T = (a) => r2(a.reduce((s, x) => s + x, 0));
+  files.push({ cel: ['Total', fImport(T(i)), fImport(T(c)), fImport(r2(T(i) - T(c))), ''], total: true });
+  return {
+    titol: 'Resultat per mes',
+    columnes: ['Mes', 'Ingressos', 'Costos', 'Resultat', 'Acumulat'],
+    files,
+    notes: [
+      'Ingressos i costos per data de factura (o data valor, als moviments sense factura), no pel mes del servei. No és el resultat comptable: sense inversions, amortitzacions ni periodificacions.',
+      "Les bestretes agràries són a compte de la liquidació final: quan arribi, comprova si és pel total o només per la diferència, per no duplicar l'ingrés.",
+      NOTA_SALARIS,
+    ],
+  };
+}
+
 async function infIngressos(ctx) {
   const dades = await dadesIngressos(ctx);
   const etiq = (d) => (d.origen === 'factura' ? ETIQ_CLASSE[d.classe] ?? d.classe : `${cap(String(d.classe))} (sense factura)`);
@@ -139,8 +168,21 @@ async function infIngressos(ctx) {
   return { titol: 'Ingressos', columnes: ['Classe', 'Docs', 'Base'], files, notes };
 }
 
+// Amortitzacions del registre d'immobilitzat (vista gaco_immobilitzat_amortitzacio, des del 2026).
+// Retorna null si no hi ha dades per a l'exercici o la vista no existeix.
+async function dadesAmortitzacio(any) {
+  if (any < 2026) return null;
+  try {
+    const dades = await llegeixTot(() => supabase.from('gaco_immobilitzat_amortitzacio').select('quota').eq('exercici', any));
+    return dades.length ? suma(dades, (d) => d.quota) : null;
+  } catch (err) {
+    console.warn('Amortitzacions no disponibles:', err);
+    return null;
+  }
+}
+
 async function infResum(ctx) {
-  const [cost, ing] = await Promise.all([dadesCostos({ any: ctx.any, activitat: '' }), dadesIngressos(ctx)]);
+  const [cost, ing, amort] = await Promise.all([dadesCostos({ any: ctx.any, activitat: '' }), dadesIngressos(ctx), dadesAmortitzacio(ctx.any)]);
   const costos = suma(cost.filter((d) => d.tipus_concepte === 'despesa'), (d) => d.import);
   const inversions = suma(cost.filter((d) => d.tipus_concepte === 'actiu'), (d) => d.import);
   const ingF = suma(ing.filter((d) => d.origen === 'factura'), (d) => d.import);
@@ -158,11 +200,19 @@ async function infResum(ctx) {
       { cel: ['Costos (base imposable, sense inversions)', fImport(costos)], total: true },
       { seccio: 'Resultat' },
       { cel: ['Resultat de gestió', fImport(r2(ingT - costos))], total: true },
+      ...(amort !== null
+        ? [
+            { cel: ['Amortitzacions de l\'exercici (només els elements del registre)', fImport(amort)] },
+            { cel: ['Resultat després d\'amortitzacions (parcial)', fImport(r2(ingT - costos - amort))], total: true },
+          ]
+        : []),
       { seccio: 'Informatiu' },
       { cel: ['Inversions (actius), no incloses al resultat', fImport(inversions)] },
     ],
     notes: [
-      "No és el resultat comptable: no inclou periodificacions ni amortitzacions, i depèn de les liquidacions finals de la campanya que encara no siguin emeses.",
+      amort !== null
+        ? "No és el resultat comptable: no inclou periodificacions, i depèn de les liquidacions finals de la campanya que encara no siguin emeses. Les amortitzacions són parcials: només hi són els elements ja carregats al registre d'immobilitzat (falten, p. ex., els tractors fins que la gestoria aclareixi com s'amortitzen)."
+        : "No és el resultat comptable: no inclou periodificacions ni amortitzacions, i depèn de les liquidacions finals de la campanya que encara no siguin emeses.",
       NOTA_SALARIS,
       'Les bestretes agràries són a compte de la liquidació final: vigila no comptar-ho dues vegades quan arribi.',
     ],
@@ -285,6 +335,7 @@ const TABS = [
   ['resum', 'Resultat', infResum, false],
   ['costos', 'Costos', infCostos, true],
   ['costos_mes', 'Costos per mes', infCostosMes, true],
+  ['resultat_mes', 'Resultat per mes', infResultatMes, false],
   ['ingressos', 'Ingressos', infIngressos, false],
   ['tresoreria', 'Tresoreria', infTresoreria, false],
   ['iva', 'IVA', infIva, false],
