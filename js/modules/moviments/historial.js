@@ -183,7 +183,12 @@ async function cercarAmbSaldo(compteId, { dataDes, dataFins, signe, importDes, i
     .order('data_valor', { ascending: true })
     .order('created_at', { ascending: true })
     .limit(5000);
-  if (dataBase) query = query.gte('data_valor', dataBase);
+  // El saldo inicial de la tanda és el del banc just abans dels moviments de la seva data
+  // d'operació: filtrar per data_valor deixava fora els que tenen valor anterior (p. ex. comissions
+  // del 02/01 amb valor 31/12). Els moviments sense data_operacio (manuals) es filtren per data_valor.
+  if (dataBase) {
+    query = query.or(`data_operacio.gte.${dataBase},and(data_operacio.is.null,data_valor.gte.${dataBase})`);
+  }
 
   const { data: moviments, error } = await query;
   if (error) {
