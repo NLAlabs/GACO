@@ -1,6 +1,7 @@
 import { supabase } from '../../lib/supabaseClient.js';
 import { openModal, closeModal } from '../../lib/modal.js';
 import { calcularLiquidacio, tipusVigent, diesEntre as diesPeriode } from '../financament/polisses.js';
+import { calcularInteressos, calcularRetencio, dispostLinia, dataSuma, trimestreDe, ultimDiaPeriodeAnterior, etiquetaPeriode } from '../financament/linies-socis.js';
 
 /**
  * Conciliació bancària.
@@ -1207,6 +1208,8 @@ function obrirModalQueEs(m) {
         ['prestec', 'Quota de préstec'],
         ['amortitzacio', 'Amortització extraordinària de préstec'],
         ['traspas', 'Traspàs a un altre compte propi'],
+        ['retorn-linia', "Retorn de capital d'una línia de crèdit d'una persona"],
+        ['interessos-linia', "Pagament d'interessos d'una línia de crèdit d'una persona (amb retenció)"],
         ['soci', 'Moviment amb un soci o RNA (compte 555)'],
 		['bestreta', m.import < 0 ? 'Bestreta a un treballador' : "Devolució de bestreta d'un treballador"],
         ['sense-factura', 'Sense factura (altres)'],
@@ -1215,6 +1218,7 @@ function obrirModalQueEs(m) {
         ['factura', "Cobrament d'una factura emesa"],
         ['repartir', 'Repartir entre diverses factures emeses (cobrament de més d\'una factura o parcial)'],
         ['disposicio-prestec', "Disposició d'un préstec (entrada de capital)"],
+        ['disposicio-linia', "Disposició d'una línia de crèdit d'una persona (entrada de capital)"],
         ['retrocessio', "Retrocessió d'una despesa ja pagada (comissió, etc.)"],
         ['traspas', "Traspàs des d'un altre compte propi"],
         ['soci', 'Moviment amb un soci o RNA (compte 555)'],
@@ -1265,6 +1269,11 @@ function obrirModalQueEs(m) {
               return obrirModalLiquidacioPolissa(m);
             case 'soci':
               return obrirModalMovimentSoci(m);
+            case 'disposicio-linia':
+            case 'retorn-linia':
+              return obrirModalMovimentLinia(m);
+            case 'interessos-linia':
+              return obrirModalInteressosLinia(m);
           }
         });
       });
@@ -1909,4 +1918,327 @@ async function obrirModalBestreta(m) {
       });
     },
   });
+}
+
+// --- Línies de crèdit concedides per una persona (Finançament → Línies de crèdit socis) ---
+// Disposició (entrada) i retorn (sortida): només lliga el moviment a la línia (linia_credit_id).
+// No passa pel compte corrent del soci. Disposat = suma dels moviments lligats.
+
+async function carregarLiniesActives() {
+  const [{ data: linies, error }, { data: movs, error: errM }] = await Promise.all([
+    supabase
+      .from('gaco_linies_credit_socis')
+      .select('id, descripcio, limit_import, tipus_interes_pct, base_dies, retencio_pct, periodicitat, soci:gaco_socis(id, nom, nif, proveidor_id)')
+      .eq('actiu', true)
+      .order('data_formalitzacio'),
+    supabase.from('gaco_moviments_n43').select('linia_credit_id, data_valor, import').not('linia_credit_id', 'is', null),
+  ]);
+  if (error || errM) {
+    alert("Error carregant les línies de crèdit (has executat schema_linies_credit_socis.sql?): " + (error ?? errM).message);
+    return null;
+  }
+  if (!linies?.length) {
+    alert("No hi ha cap línia de crèdit activa. Dona-la d'alta a Finançament → Línies de crèdit socis.");
+    return null;
+  }
+  const movsPer = {};
+  for (const x of movs ?? []) (movsPer[x.linia_credit_id] ??= []).push(x);
+  return { linies, movsPer };
+}
+
+async function obrirModalMovimentLinia(m) {
+  const r = await carregarLiniesActives();
+  if (!r) return;
+  const { linies, movsPer } = r;
+  const entra = m.import > 0;
+
+  openModal({
+    title: `${entra ? 'Disposició' : 'Retorn'} de línia de crèdit de ${formatImport(Math.abs(m.import))}`,
+    bodyHtml: `
+      <p>${formatData(m.data_valor)} · ${etiquetaCompte(m.gaco_comptes)}</p>
+      <p>${m.concepte ?? ''}</p>
+      <div class="modal-section">
+        <label>Línia
+          <select id="ml-linia">
+            <option value="">Selecciona...</option>
+            ${linies
+              .map((l) => `<option value="${l.id}">${l.soci?.nom ?? '?'}${l.descripcio ? ' · ' + l.descripcio : ''} (disposat ${formatImport(Math.max(0, dispostLinia(movsPer[l.id] ?? [])))} de ${formatImport(Number(l.limit_import))})</option>`)
+              .join('')}
+          </select>
+        </label>
+        <p id="ml-avis" style="font-size:13px; color:#b00020;"></p>
+      </div>
+      <p style="font-size:13px; color: var(--gaco-text-secondary);">
+        Només lliga el moviment a la línia: no toca el compte corrent del soci ni genera cap despesa.
+        ${entra ? '' : 'Si el pagament és d\'interessos (amb retenció), fes servir l\'opció "Pagament d\'interessos". Un mateix moviment no pot barrejar capital i interessos.'}
+      </p>
+      <button type="button" id="btn-ml-confirmar">Lligar i conciliar</button>
+    `,
+    onMount: (body) => {
+      const sel = body.querySelector('#ml-linia');
+      sel.addEventListener('change', () => {
+        const l = linies.find((x) => x.id === sel.value);
+        const avis = body.querySelector('#ml-avis');
+        if (!l) return (avis.textContent = '');
+        const nou = dispostLinia(movsPer[l.id] ?? []) + Number(m.import);
+        avis.textContent =
+          nou > Number(l.limit_import) + 0.005
+            ? `Amb aquesta disposició el disposat seria ${formatImport(nou)}, per sobre del límit (${formatImport(Number(l.limit_import))}).`
+            : nou < -0.005
+              ? `Aquest retorn deixaria el disposat en ${formatImport(nou)} (negatiu): és més del que s'havia disposat.`
+              : '';
+      });
+      body.querySelector('#btn-ml-confirmar').addEventListener('click', async () => {
+        if (!sel.value) return alert('Cal triar una línia.');
+        const avis = body.querySelector('#ml-avis').textContent;
+        if (avis && !confirm(avis + '\n\nLligar-lo igualment?')) return;
+        body.querySelector('#btn-ml-confirmar').disabled = true;
+        const { error } = await supabase
+          .from('gaco_moviments_n43')
+          .update({ estat: 'conciliat', tipus_moviment: 'altres', linia_credit_id: sel.value })
+          .eq('id', m.id);
+        if (error) {
+          alert("Error lligant el moviment (has executat l'ALTER TABLE de linia_credit_id?): " + error.message);
+          body.querySelector('#btn-ml-confirmar').disabled = false;
+          return;
+        }
+        closeModal();
+        render();
+      });
+    },
+  });
+}
+
+// Pagament d'interessos: crea la liquidació + una despesa (proveïdor = la persona; base = interessos
+// bruts, IRPF = retenció, total = net pagat) i concilia el moviment pel flux normal (vincular).
+
+function ultimDiaTrimestreAnterior(dataStr) {
+  const any = Number(dataStr.slice(0, 4));
+  const t = trimestreDe(dataStr);
+  if (t === 1) return `${any - 1}-12-31`;
+  return [`${any}-03-31`, `${any}-06-30`, `${any}-09-30`][t - 2];
+}
+
+async function obrirModalInteressosLinia(m) {
+  const r = await carregarLiniesActives();
+  if (!r) return;
+  const { linies, movsPer } = r;
+  const [{ data: ultimes }, { data: conceptes }] = await Promise.all([
+    supabase.from('gaco_linies_credit_liquidacions').select('linia_id, periode_fi'),
+    supabase.from('gaco_conceptes_comptables').select('id, grup, nom').eq('actiu', true).eq('tipus', 'despesa').order('grup').order('nom'),
+  ]);
+  const opcionsConcepte = (conceptes ?? []).map((c) => `<option value="${c.id}" ${/interess/i.test(c.nom) && /soci|l[ií]nia|cr[eè]dit/i.test(c.nom + ' ' + c.grup) ? 'selected' : ''}>${c.grup} — ${c.nom}</option>`).join('');
+  const total = Math.abs(m.import);
+  const fiDef = ultimDiaTrimestreAnterior(m.data_valor);
+
+  openModal({
+    title: `Pagament d'interessos de ${formatImport(total)}`,
+    wide: true,
+    bodyHtml: `
+      <p>${formatData(m.data_valor)} · ${etiquetaCompte(m.gaco_comptes)}</p>
+      <p>${m.concepte ?? ''}</p>
+      <div class="modal-section">
+        <label>Línia
+          <select id="il-linia">
+            <option value="">Selecciona...</option>
+            ${linies.map((l) => `<option value="${l.id}">${l.soci?.nom ?? '?'}${l.descripcio ? ' · ' + l.descripcio : ''} (${Number(l.tipus_interes_pct)}%, retenció ${Number(l.retencio_pct)}%)</option>`).join('')}
+          </select>
+        </label>
+        <label>Inici del període <input type="date" id="il-inici" /></label>
+        <label>Fi del període <input type="date" id="il-fi" value="${fiDef}" /></label>
+        <p id="il-calc" style="font-size:13px;"></p>
+      </div>
+      <div class="modal-section">
+        <label>Interessos bruts (€) <input type="number" step="0.01" id="il-interessos" /></label>
+        <p id="il-quadre" style="font-size:13px;"></p>
+      </div>
+      <div class="modal-section">
+        <label>Concepte de la despesa
+          <select id="il-concepte"><option value="">Selecciona...</option>${opcionsConcepte}</select></label>
+        <label>Núm. de document <input type="text" id="il-num" /></label>
+        <label>Activitat
+          <select id="il-activitat">
+            <option value="comuna">Comuna</option>
+            <option value="fruita_cereal">Fruita/cereal</option>
+            <option value="serveis">Serveis</option>
+          </select></label>
+      </div>
+      <p style="font-size:13px; color: var(--gaco-text-secondary);">
+        Es crea la liquidació, una despesa a Factures rebudes (interessos bruts, IRPF = retenció, total = net pagat) i es concilia aquest moviment.
+        El pagament de la retenció (123) es controla a Línies de crèdit socis.
+      </p>
+      <button type="button" id="btn-il-crear">Crear i conciliar</button>
+    `,
+    onMount: (body) => {
+      const g = (id) => body.querySelector(id).value;
+      const sel = body.querySelector('#il-linia');
+      let calc = null;
+      let autoNum = '';
+
+      const liniaTriada = () => linies.find((x) => x.id === sel.value) ?? null;
+
+      function pintarQuadre() {
+        const l = liniaTriada();
+        const el = body.querySelector('#il-quadre');
+        const brut = g('#il-interessos') === '' ? null : parseFloat(g('#il-interessos'));
+        if (!l || brut === null) return (el.innerHTML = '');
+        const ret = calcularRetencio(brut, Number(l.retencio_pct));
+        const net = Math.round((brut - ret) * 100) / 100;
+        const dif = Math.round((total - net) * 100) / 100;
+        el.innerHTML = `Retenció ${formatImport(ret)} · net a pagar <strong>${formatImport(net)}</strong> · moviment ${formatImport(total)} ${
+          Math.abs(dif) < 0.015 ? '✔' : `<strong style="color:#b00020;">⚠ diferència ${formatImport(dif)}</strong>`
+        }`;
+        return { ret, net, dif };
+      }
+
+      function recalcular() {
+        const l = liniaTriada();
+        const elCalc = body.querySelector('#il-calc');
+        calc = null;
+        if (!l || !g('#il-inici') || !g('#il-fi') || g('#il-fi') < g('#il-inici')) return (elCalc.textContent = '');
+        calc = calcularInteressos(movsPer[l.id] ?? [], g('#il-inici'), g('#il-fi'), Number(l.tipus_interes_pct), l.base_dies);
+        elCalc.innerHTML = `${calc.dies} dies · números ${formatImport(calc.numeros)} · màxim disposat ${formatImport(calc.maxDispost)} → interessos calculats <strong>${formatImport(calc.interessos)}</strong>`;
+        body.querySelector('#il-interessos').value = calc.interessos;
+        if (!g('#il-num') || g('#il-num') === autoNum) {
+          autoNum = `INT ${etiquetaPeriode(g('#il-fi'), l.periodicitat ?? 'trimestral')}`;
+          body.querySelector('#il-num').value = autoNum;
+        }
+        pintarQuadre();
+      }
+
+      sel.addEventListener('change', () => {
+        const l = liniaTriada();
+        if (l) {
+          const ultimaFi = (ultimes ?? []).filter((x) => x.linia_id === l.id).reduce((mx, x) => (x.periode_fi > mx ? x.periode_fi : mx), '');
+          const primer = (movsPer[l.id] ?? []).map((x) => x.data_valor).sort()[0] ?? '';
+          body.querySelector('#il-inici').value = ultimaFi ? dataSuma(ultimaFi, 1) : primer;
+          body.querySelector('#il-fi').value = ultimDiaPeriodeAnterior(m.data_valor, l.periodicitat ?? 'trimestral');
+        }
+        recalcular();
+      });
+      ['#il-inici', '#il-fi'].forEach((id) => body.querySelector(id).addEventListener('change', recalcular));
+      body.querySelector('#il-interessos').addEventListener('input', pintarQuadre);
+
+      body.querySelector('#btn-il-crear').addEventListener('click', async () => {
+        const l = liniaTriada();
+        const brut = g('#il-interessos') === '' ? null : parseFloat(g('#il-interessos'));
+        if (!l) return alert('Cal triar una línia.');
+        if (!g('#il-inici') || !g('#il-fi') || g('#il-fi') < g('#il-inici')) return alert('Cal indicar un període vàlid.');
+        if (brut === null || !(brut > 0)) return alert('Cal indicar els interessos bruts.');
+        if (!g('#il-concepte')) return alert('Cal triar el concepte de la despesa.');
+        const q = pintarQuadre();
+        if (Math.abs(q.dif) >= 0.015 && !confirm(`El net calculat (${formatImport(q.net)}) no coincideix amb el moviment (${formatImport(total)}). Continuar igualment?`)) return;
+        body.querySelector('#btn-il-crear').disabled = true;
+        await confirmarInteressosLinia(m, l, {
+          inici: g('#il-inici'),
+          fi: g('#il-fi'),
+          dies: calc?.dies ?? Math.round((Date.parse(g('#il-fi')) - Date.parse(g('#il-inici'))) / 86400000) + 1,
+          numeros: calc?.numeros ?? null,
+          brut,
+          retencio: q.ret,
+          net: q.net,
+          concepteId: g('#il-concepte'),
+          num: g('#il-num').trim() || null,
+          activitat: g('#il-activitat'),
+        });
+      });
+    },
+  });
+}
+
+async function confirmarInteressosLinia(m, l, d) {
+  const { data: existents } = await supabase
+    .from('gaco_linies_credit_liquidacions')
+    .select('id')
+    .eq('linia_id', l.id)
+    .eq('periode_fi', d.fi);
+  if (existents?.length) {
+    alert('Ja hi ha una liquidació d\'aquesta línia amb el mateix final de període.');
+    closeModal();
+    return;
+  }
+
+  const persona = l.soci;
+  const { data: factura, error } = await supabase
+    .from('gaco_factures_rebudes')
+    .insert({
+      tipus_factura: 'despesa',
+      proveidor_id: persona?.proveidor_id ?? null,
+      contrapart_nom: persona?.proveidor_id ? null : persona?.nom ?? null,
+      num_factura: d.num,
+      data_factura: m.data_valor,
+      data_recepcio: m.data_valor,
+      activitat: d.activitat,
+      exercici: Number(m.data_valor.slice(0, 4)),
+      imprevist: false,
+      confirming_id: null,
+      base_imposable: d.brut,
+      iva: 0,
+      suplits: 0,
+      irpf_pct: Number(l.retencio_pct),
+      irpf: d.retencio,
+      total: d.net,
+      import_pagat: 0,
+      import_pendent: d.net,
+      estat: 'pendent',
+      forma_pagament: 'compte_bancari',
+      compte_bancari_id: m.compte_id,
+    })
+    .select('id')
+    .single();
+  if (error) {
+    alert('Error creant la despesa: ' + error.message);
+    return;
+  }
+
+  const desfer = async () => {
+    await supabase.from('gaco_detall_factures_rebudes').delete().eq('factura_id', factura.id);
+    await supabase.from('gaco_factures_rebudes').delete().eq('id', factura.id);
+  };
+
+  const { error: errLinia } = await supabase.from('gaco_detall_factures_rebudes').insert({
+    factura_id: factura.id,
+    categoria_id: d.concepteId,
+    descripcio: `Interessos línia de crèdit ${formatData(d.inici)} - ${formatData(d.fi)}`,
+    quantitat: 1,
+    preu_unitari: d.brut,
+    descompte_pct: null,
+    import_base: d.brut,
+    import_descompte: null,
+    total_linia: d.brut,
+    iva_pct: 0,
+    iva: 0,
+    proveidor_suplit_id: null,
+    immobilitzat_id: null,
+  });
+  if (errLinia) {
+    await desfer();
+    alert('Error creant la línia de la despesa: ' + errLinia.message);
+    return;
+  }
+
+  const { error: errLiq } = await supabase.from('gaco_linies_credit_liquidacions').insert({
+    linia_id: l.id,
+    moviment_n43_id: m.id,
+    factura_rebuda_id: factura.id,
+    data: m.data_valor,
+    periode_inici: d.inici,
+    periode_fi: d.fi,
+    dies: d.dies,
+    numeros: d.numeros,
+    tipus_pct: Number(l.tipus_interes_pct),
+    base_dies: l.base_dies,
+    interessos_bruts: d.brut,
+    retencio_pct: Number(l.retencio_pct),
+    retencio: d.retencio,
+    net: d.net,
+  });
+  if (errLiq) {
+    await desfer();
+    alert('Error desant la liquidació: ' + errLiq.message);
+    return;
+  }
+
+  // Flux normal: pagament amb moviment_n43_id, recàlcul d'estat i moviment conciliat.
+  await vincular(m, factura.id);
 }
