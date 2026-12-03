@@ -64,7 +64,7 @@ function agrupa(files, kPare, kFill, vals) {
 
 // ---------- Informes ----------
 
-const NOTA_SALARIS = "El cost salarial és el líquid de les nòmines: la Seguretat Social és a la seva partida i la retenció d'IRPF (model 111) és a 'Altres tributs'.";
+const NOTA_SALARIS = "El cost salarial és el líquid de les nòmines i quadra amb el compte 465, no amb el 640 (brut meritat). La Seguretat Social (RLC, ja descomptada la reducció SEA, i la quota d'autònom del soci) és a la seva partida i la retenció d'IRPF (model 111) és a 'Altres tributs'.";
 
 async function dadesCostos({ any, activitat }) {
   return llegeixTot(() => {
@@ -232,6 +232,7 @@ const CLASSES_TRES = [
   ['pendent', 'Pendents de classificar'],
   ['ignorat', 'Ignorats'],
   ['sense_classificar', 'Sense classificar'],
+  ['linies_credit_socis', 'Línies de crèdit de socis: disposicions i retorns'],
 ];
 
 async function infTresoreria({ any }) {
