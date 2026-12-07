@@ -47,7 +47,10 @@ export async function render() {
           (u) => `
         <div style="display:flex; justify-content:space-between; padding:8px 0; border-top:0.5px solid var(--gaco-border);">
           <span>${u.email} · ${u.rol}</span>
-          <span style="color:${u.actiu ? 'var(--gaco-success)' : 'var(--gaco-text-secondary)'};">${u.actiu ? 'actiu' : 'inactiu'}</span>
+          <span style="display:flex; gap:10px; align-items:center;">
+		  <button type="button" data-restablir="${u.email}">Restablir contrasenya</button>
+		  <span style="color:${u.actiu ? 'var(--gaco-success)' : 'var(--gaco-text-secondary)'};">${u.actiu ? 'actiu' : 'inactiu'}</span>
+		  </span>
         </div>
       `
         )
@@ -57,6 +60,9 @@ export async function render() {
   `;
 
   document.getElementById('alta-usuari-form').addEventListener('submit', handleAltaUsuari);
+  document.querySelectorAll('[data-restablir]').forEach((btn) => {
+  btn.addEventListener('click', () => restablirPassword(btn.dataset.restablir));
+});
 }
 
 async function handleAltaUsuari(event) {
@@ -79,4 +85,16 @@ async function handleAltaUsuari(event) {
   resultatEl.textContent = `${email} donat d'alta com a ${rol}.`;
   resultatEl.style.color = 'var(--gaco-success)';
   render(); // refresca la llista
+}
+async function restablirPassword(email) {
+  const password = prompt(`Contrasenya nova per a ${email} (mínim 8 caràcters):`);
+  if (!password) return;
+  if (password.length < 8) return alert('La contrasenya ha de tenir 8 caràcters o més.');
+
+  const { error } = await supabase.rpc('gaco_restablir_password', {
+    p_email: email,
+    p_password: password,
+  });
+  if (error) return alert(`No s'ha pogut restablir: ${error.message}`);
+  alert(`Contrasenya de ${email} restablerta. Passa-li-la per un canal segur i digues-li que la canviï.`);
 }
