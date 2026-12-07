@@ -114,17 +114,3 @@ function marcarNavActiva(seccioActiva) {
   });
 }
 
-function renderSubNav(def, subrutaActiva) {
-  const subNav = document.getElementById('sub-nav');
-  subNav.innerHTML = '';
-  if (!def.subrutes) return;
-
-  const actual = subrutaActiva && def.subrutes[subrutaActiva] ? subrutaActiva : def.defaultSubruta;
-  for (const [key, info] of Object.entries(def.subrutes)) {
-    const a = document.createElement('a');
-    a.href = `#/${Object.keys(SECCIONS).find((k) => SECCIONS[k] === def)}/${key}`;
-    a.textContent = info.label;
-    a.className = key === actual ? 'active' : '';
-    subNav.appendChild(a);
-  }
-}
