@@ -19,21 +19,15 @@ export async function initAuth() {
 }
 
 async function carregarRol() {
-  const { data, error } = await supabase
-    .from('gaco_usuaris_rol')
-    .select('rol')
-    .eq('user_id', authState.session.user.id)
-    .eq('actiu', true)
-    .maybeSingle();
+  const { data, error } = await supabase.rpc('gaco_rol_actual');
 
   if (error) {
     console.error('Error carregant el rol GACO:', error);
     authState.rol = null;
     return;
   }
-  // Si l'usuari no té cap fila a gaco_usuaris_rol, no té accés a GACO
-  // (encara que sigui usuari vàlid de SAO) — mostrar-ho clarament a la UI.
-  authState.rol = data?.rol ?? null;
+  // Sense fila activa a gaco_usuaris_rol, la funció retorna null: sense accés a GACO.
+  authState.rol = data ?? null;
 }
 
 export async function login(email, password) {
