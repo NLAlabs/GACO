@@ -4,6 +4,7 @@
  * Disseny àgil i lleuger: sense passos innecessaris, la ruta reflecteix
  * directament la pantalla que es veu.
  */
+import { authState } from './auth.js';
 
 const SECCIONS = {
   inici: {
@@ -46,18 +47,18 @@ const SECCIONS = {
     label: 'Informes',
     render: () => import('./modules/informes/index.js').then((m) => m.render()),
   },
-  configuracio: {
-    label: 'Configuració i gestió',
-    nomesAdmin: true,
-    subrutes: {
-      usuaris: { label: 'Usuaris', modul: './modules/config/usuaris.js' },
-      conceptes: { label: 'Conceptes', modul: './modules/config/conceptes.js' },
-      comptes: { label: 'Comptes bancaris', modul: './modules/config/comptes-bancaris.js' },
-      proveidors: { label: 'Proveïdors', modul: './modules/config/proveidors.js' },
-      clients: { label: 'Clients', modul: './modules/config/clients.js' },
-    },
-    defaultSubruta: 'proveidors',
+   configuracio: {
+		label: 'Configuració i gestió',
+	rols: ['admin', 'gestor'],
+	subrutes: {
+		usuaris: { label: 'Usuaris', modul: './modules/config/usuaris.js', nomesAdmin: true },
+		conceptes: { label: 'Conceptes', modul: './modules/config/conceptes.js' },
+		comptes: { label: 'Comptes bancaris', modul: './modules/config/comptes-bancaris.js' },
+		proveidors: { label: 'Proveïdors', modul: './modules/config/proveidors.js' },
+		clients: { label: 'Clients', modul: './modules/config/clients.js' },
   },
+  defaultSubruta: 'proveidors',
+},
 };
 
 export { SECCIONS };
@@ -67,9 +68,12 @@ export function parseHash() {
   return { seccio: parts[0] || 'inici', subruta: parts[1] || null };
 }
 
+const subrutaPermesa = (info) => !info.nomesAdmin || authState.rol === 'admin';
+
 export async function renderRoute() {
   const { seccio, subruta } = parseHash();
-  const def = SECCIONS[seccio] ?? SECCIONS.inici;
+  let def = SECCIONS[seccio] ?? SECCIONS.inici;
+  if (def.rols && !def.rols.includes(authState.rol)) def = SECCIONS.inici;
 
   marcarNavActiva(seccio);
   renderSubNav(def, subruta);
@@ -79,9 +83,29 @@ export async function renderRoute() {
     return;
   }
 
-  const sub = subruta && def.subrutes[subruta] ? subruta : def.defaultSubruta;
+  const sub = subrutaActual(def, subruta);
   const modul = await import(def.subrutes[sub].modul);
   await modul.render();
+}
+
+function subrutaActual(def, subruta) {
+  return subruta && def.subrutes[subruta] && subrutaPermesa(def.subrutes[subruta]) ? subruta : def.defaultSubruta;
+}
+
+function renderSubNav(def, subrutaActiva) {
+  const subNav = document.getElementById('sub-nav');
+  subNav.innerHTML = '';
+  if (!def.subrutes) return;
+
+  const actual = subrutaActual(def, subrutaActiva);
+  for (const [key, info] of Object.entries(def.subrutes)) {
+    if (!subrutaPermesa(info)) continue;
+    const a = document.createElement('a');
+    a.href = `#/${Object.keys(SECCIONS).find((k) => SECCIONS[k] === def)}/${key}`;
+    a.textContent = info.label;
+    a.className = key === actual ? 'active' : '';
+    subNav.appendChild(a);
+  }
 }
 
 function marcarNavActiva(seccioActiva) {

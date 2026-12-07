@@ -33,7 +33,7 @@ function mostrarApp() {
   document.getElementById('login-screen').hidden = true;
   document.getElementById('app-shell').hidden = false;
   document.getElementById('nav-user').textContent = `${authState.session.user.email} · ${authState.rol}`;
-  document.getElementById('nav-configuracio').hidden = authState.rol !== 'admin';
+  document.getElementById('nav-configuracio').hidden = !['admin', 'gestor'].includes(authState.rol);
   if (!calculadoraInicialitzada) {
     initCalculadora();
     calculadoraInicialitzada = true;
