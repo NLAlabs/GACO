@@ -524,7 +524,8 @@ async function obrirModalRepartir(moviment) {
         const suma = repartit();
         const falta = arrodonir(total - suma);
         const quadra = Math.abs(falta) < 0.005;
-        const imports_ok = [...triades.values()].every((v) => parseFloat(v) > 0);
+        // Un import pot ser negatiu (p. ex. una rectificativa que es liquida al mateix document); només no pot ser 0 ni buit.
+        const imports_ok = [...triades.values()].every((v) => Number.isFinite(parseFloat(v)) && parseFloat(v) !== 0);
         // Pagar més del pendent és vàlid (p. ex. nòmines pagades amb quantitats fixes que es compensen
         // en una nòmina posterior): queda com a pendent negatiu. Només s'avisa.
         let excessos = 0;
@@ -539,7 +540,7 @@ async function obrirModalRepartir(moviment) {
         }
         resum.innerHTML = `Repartit: ${formatImport(suma)} · ${
           quadra ? '✔ quadra' : `<span style="color:#b00020;">${falta > 0 ? 'falta ' + formatImport(falta) : 'sobren ' + formatImport(-falta)}</span>`
-        }${imports_ok ? '' : ' · <span style="color:#b00020;">cada import ha de ser major que zero</span>'}${
+        }${imports_ok ? '' : ' · <span style="color:#b00020;">cada import ha de ser diferent de zero</span>'}${
           excessos
             ? `<br><span style="font-weight:normal; font-size:13px;">⚠ ${excessos} factura(es) quedaran ${paraulaFet} de més (${formatImport(arrodonir(importExces))} en total): el pendent serà negatiu fins que es compensi.</span>`
             : ''
@@ -561,7 +562,7 @@ async function obrirModalRepartir(moviment) {
               <input type="checkbox" data-rp-check="${c.id}" ${triades.has(c.id) ? 'checked' : ''} />
               <strong>${c.nom}</strong>${c.num ? ' · ' + c.num : ''} — ${formatData(c.data)} · Pendent: ${formatImport(c.pendent ?? 0)}
             </label>
-            <input type="number" step="0.01" min="0" data-rp-import="${c.id}" value="${triades.get(c.id) ?? ''}"
+            <input type="number" step="0.01" data-rp-import="${c.id}" value="${triades.get(c.id) ?? ''}"
                    placeholder="Import" style="width:110px;" ${triades.has(c.id) ? '' : 'disabled'} />
           </div>`
             )
@@ -577,8 +578,10 @@ async function obrirModalRepartir(moviment) {
         if (e.target.checked) {
           // Proposa el que falta per repartir, sense passar del pendent de la factura (es pot canviar).
           const c = candidates.find((x) => x.id === id);
-          const proposta = Math.min(Math.max(0, arrodonir(total - repartit())), c?.pendent ?? 0);
-          triades.set(id, proposta > 0 ? String(proposta) : '');
+          // Si la factura té pendent negatiu (rectificativa), es proposa aquest pendent en negatiu.
+          const pend = c?.pendent ?? 0;
+          const proposta = pend < 0 ? pend : Math.min(Math.max(0, arrodonir(total - repartit())), pend);
+          triades.set(id, proposta !== 0 ? String(proposta) : '');
           camp.disabled = false;
           camp.value = triades.get(id);
           camp.focus();
