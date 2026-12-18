@@ -7,6 +7,9 @@ import { openModal, closeModal } from '../../lib/modal.js';
  * (taula gaco_fons_adversitat: una fila per campanya i fruita). No toca cap informe.
  * Campanya = any de tancament (com a SAO). Retorn previst = campanya + 5 (extrapolació
  * del retorn de la 2021 al juliol del 2026; confirmar el termini amb la cooperativa).
+ * Retorn parcial: la part retinguda que la cooperativa no retorna es considera
+ * APLICADA A ADVERSITATS (import_retingut - import_retornat). No cal cap assentament:
+ * les liquidacions ja només mostren el net.
  * Exporta saldoViu() per a la targeta d'Inici.
  */
 
@@ -22,6 +25,9 @@ const fData = (s) => {
 };
 const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 
+// Part retinguda d'una fila retornada que la cooperativa no ha retornat (aplicada a adversitats)
+const aplicat = (f) => (f.estat === 'retornat' ? Math.max(0, r2(Number(f.import_retingut) - Number(f.import_retornat ?? f.import_retingut))) : 0);
+
 let files = [];
 
 async function llegir() {
@@ -34,7 +40,7 @@ async function llegir() {
   return data ?? [];
 }
 
-// Per a la targeta d'Inici: { viu, retornat, perCampanya } o null si falla
+// Per a la targeta d'Inici: { viu, retornat, aplicat, perCampanya } o null si falla
 export async function saldoViu() {
   const dades = await llegir();
   const viu = dades.filter((d) => d.estat === 'viu');
@@ -43,6 +49,7 @@ export async function saldoViu() {
   return {
     viu: r2(viu.reduce((s, d) => s + Number(d.import_retingut), 0)),
     retornat: r2(dades.filter((d) => d.estat === 'retornat').reduce((s, d) => s + Number(d.import_retornat ?? d.import_retingut), 0)),
+    aplicat: r2(dades.reduce((s, d) => s + aplicat(d), 0)),
     perCampanya: [...perCampanya.entries()].sort(),
   };
 }
@@ -65,6 +72,7 @@ function pintar() {
   const retornat = files.filter((f) => f.estat === 'retornat');
   const totViu = r2(viu.reduce((s, f) => s + Number(f.import_retingut), 0));
   const totRet = r2(retornat.reduce((s, f) => s + Number(f.import_retornat ?? f.import_retingut), 0));
+  const totApl = r2(files.reduce((s, f) => s + aplicat(f), 0));
 
   // Agrupa per campanya (ja ve ordenat de més recent a més antiga)
   const campanyes = new Map();
@@ -76,18 +84,25 @@ function pintar() {
   const cos = [...campanyes.entries()]
     .map(([camp, fs]) => {
       const totalCamp = r2(fs.reduce((s, f) => s + Number(f.import_retingut), 0));
+      const aplCamp = r2(fs.reduce((s, f) => s + aplicat(f), 0));
       const previst = fs.every((f) => f.estat === 'viu') && /^\d{4}$/.test(camp) ? `retorn previst ${Number(camp) + ANYS_RETORN}` : '';
-      return `<tr class="hist-mes"><td colspan="5">Campanya ${esc(camp)} <span style="font-weight:400;">· ${fImport(totalCamp)}${previst ? ' · ' + previst : ''}</span></td></tr>
+      const extra = [previst, aplCamp > 0.005 ? `aplicat a adversitats ${fImport(aplCamp)}` : ''].filter(Boolean).join(' · ');
+      return `<tr class="hist-mes"><td colspan="5">Campanya ${esc(camp)} <span style="font-weight:400;">· ${fImport(totalCamp)}${extra ? ' · ' + extra : ''}</span></td></tr>
         ${fs
-          .map(
-            (f) => `<tr>
+          .map((f) => {
+            const apl = aplicat(f);
+            const estat =
+              f.estat === 'viu'
+                ? 'Viu'
+                : `Retornat ${fData(f.data_retorn)} · ${fImport(f.import_retornat)}${apl > 0.005 ? ` · aplicat a adversitats ${fImport(apl)}` : ''}`;
+            return `<tr>
               <td>${esc(f.fruita)}</td>
               <td class="dr">${fImport(f.import_retingut)}</td>
-              <td>${f.estat === 'viu' ? 'Viu' : `Retornat ${fData(f.data_retorn)} · ${fImport(f.import_retornat)}`}</td>
+              <td>${estat}</td>
               <td>${esc(f.document_origen ?? '')}${f.notes ? `<div class="inici-sub">${esc(f.notes)}</div>` : ''}</td>
               <td><button type="button" data-editar="${f.id}">Editar</button></td>
-            </tr>`
-          )
+            </tr>`;
+          })
           .join('')}`;
     })
     .join('');
@@ -98,12 +113,13 @@ function pintar() {
         <div>
           <p class="inici-etiq">Fons d'adversitat viu</p>
           <p class="inici-gran">${fImport(totViu)}</p>
-          <p class="inici-sub">Retornat fins ara: ${fImport(totRet)}</p>
+          <p class="inici-sub">Retornat fins ara: ${fImport(totRet)}${totApl > 0.005 ? ` · Aplicat a adversitats (no retornat): ${fImport(totApl)}` : ''}</p>
         </div>
         <button type="button" id="btn-nova-fons" style="background:var(--gaco-accent); color:#fff; border:none; border-radius:var(--gaco-radius); padding:8px 14px; cursor:pointer;">+ Nova fila</button>
       </div>
       <p class="inici-sub">Seguiment fora de balanç: no entra a Informes ni a Tresoreria. Les liquidacions porten la retenció al full de detall; la factura només mostra el net.
-      Campanya = any de tancament, com a SAO. El retorn previst és una extrapolació (retorn de la 2021 al juliol del 2026): confirma el termini amb la cooperativa.</p>
+      Campanya = any de tancament, com a SAO. El retorn previst és una extrapolació (retorn de la 2021 al juliol del 2026): confirma el termini amb la cooperativa.
+      Si el retorn és inferior al retingut, la diferència es considera aplicada a adversitats i no s'espera cap retorn d'aquesta part.</p>
     </div>
     <div class="hist-taula-wrap"><table class="hist-taula">
       <thead><tr><th>Fruita</th><th class="dr">Retingut</th><th>Estat</th><th>Document / notes</th><th></th></tr></thead>
@@ -137,7 +153,7 @@ function formulari(f) {
           </select>
         </label>
         <label>Data del retorn <input type="date" id="fa-data-retorn" value="${val(e.data_retorn)}" /></label>
-        <label>Import retornat (€) <input type="number" step="0.01" id="fa-import-retornat" value="${val(e.import_retornat)}" /></label>
+        <label>Import retornat (€) — si és menor que el retingut, la diferència es considera aplicada a adversitats <input type="number" step="0.01" id="fa-import-retornat" value="${val(e.import_retornat)}" /></label>
         <label>Notes <textarea id="fa-notes" style="width:100%; min-height:50px;">${val(e.notes)}</textarea></label>
       </div>
       <button type="button" id="btn-desar-fa">${e.id ? 'Desar canvis' : 'Desar'}</button>
@@ -156,6 +172,9 @@ function formulari(f) {
         if (imp === null || imp < 0) return alert("Cal indicar l'import retingut.");
         if (estat === 'retornat' && (!g('#fa-data-retorn') || num('#fa-import-retornat') === null)) {
           return alert('Un fons retornat necessita data i import del retorn.');
+        }
+        if (estat === 'retornat' && num('#fa-import-retornat') > imp + 0.005) {
+          return alert("L'import retornat no pot ser superior a l'import retingut.");
         }
         const registre = {
           campanya,
