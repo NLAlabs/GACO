@@ -40,6 +40,7 @@ const SECCIONS = {
       treballadors: { label: 'Compte treballadors', modul: './modules/financament/treballadors.js' },
       immobilitzat: { label: 'Immobilitzat', modul: './modules/financament/immobilitzat.js' },
       linies: { label: 'Línies de crèdit socis', modul: './modules/financament/linies-socis.js' },
+	  adversitat: { label: "Fons d'adversitat", modul: './modules/financament/fons-adversitat.js' },
     },
     defaultSubruta: 'prestecs',
   },
