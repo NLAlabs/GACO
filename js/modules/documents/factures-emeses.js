@@ -1298,7 +1298,11 @@ function pintarProductes(body, facturaId, tipusDocument, productes) {
       <div style="display:flex; justify-content:space-between; align-items:center;">
         <div>
           <strong>${p.fruita}</strong>${p.varietat ? ` · ${p.varietat}` : ''} <span style="font-size:11px; color:var(--gaco-text-secondary);">(${p.tipus_calcul})</span>
-          <span style="font-size:12px; color:var(--gaco-text-secondary);"> · Net: ${formatImport(p.import_net)}</span>
+          <span style="font-size:12px; color:var(--gaco-text-secondary);">${
+            tipusDocument === 'liquidacio_agraria' && p.tipus_calcul === 'fruita'
+              ? ` · Total document: <strong>${formatImport((Number(p.import_comercial) || 0) + (Number(p.import_no_comercial) || 0))}</strong>`
+              : ` · Net: ${formatImport(p.import_net)}`
+          }</span>
         </div>
         <div style="display:flex; gap:6px;">
           <button data-veure-producte="${p.id}">Veure/Editar</button>
