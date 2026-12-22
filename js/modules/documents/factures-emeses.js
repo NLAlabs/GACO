@@ -592,8 +592,10 @@ function htmlDetallProducteFruita(p, tipusDocument) {
           ${camp('Qualitat / Anomalia', `<input type="text" id="dp-qualitat-${p.id}" placeholder="p.ex. PRIMERES o PODRIT" style="min-width:140px;" />`)}
           ${camp('Calibre', `<input type="text" id="dp-calibre-${p.id}" style="width:100px;" />`)}
           ${camp('Kg', `<input type="number" step="0.01" id="dp-kg-${p.id}" required style="width:100px;" />`)}
-          ${camp('Preu/Kg (€)', `<input type="number" step="0.0001" id="dp-preu-kg-${p.id}" required style="width:110px;" />`)}
-          <button type="submit" data-producte="${p.id}">Afegir línia</button>
+          ${camp('Preu/Kg (€)', `<input type="number" step="any" id="dp-preu-kg-${p.id}" required style="width:110px;" />`)}
+          ${camp('Import (€) — opcional, preval sobre Kg × Preu', `<input type="number" step="0.01" id="dp-import-${p.id}" style="width:130px;" />`)}
+          <button type="submit" data-producte="${p.id}" id="dp-btn-${p.id}">Afegir línia</button>
+          <button type="button" id="dp-cancel-${p.id}" style="display:none;">Cancel·lar</button>
         </div>
       </form>
     </div>
@@ -1342,7 +1344,7 @@ function pintarLiniesProducte(body, facturaId, tipusDocument, producteId, linies
       (l) => `
     <div style="display:flex; justify-content:space-between; align-items:center; padding:4px 0; font-size:12px;">
       <span>${l.categoria === 'comercial' ? 'Comercial' : 'No comercial'} · ${l.qualitat ?? '—'}${l.calibre ? ` · Calibre ${l.calibre}` : ''} · ${l.kg} Kg × ${l.preu_kg} €</span>
-      <span>${formatImport(l.import)} <button data-eliminar-detall="${l.id}" title="Eliminar">✕</button></span>
+      <span>${formatImport(l.import)} <button data-editar-detall="${l.id}" title="Editar">✎</button> <button data-eliminar-detall="${l.id}" title="Eliminar">✕</button></span>
     </div>
   `
     )
@@ -1351,6 +1353,37 @@ function pintarLiniesProducte(body, facturaId, tipusDocument, producteId, linies
   contenidor.querySelectorAll('[data-eliminar-detall]').forEach((btn) => {
     btn.addEventListener('click', () => eliminarLiniaProducte(btn.dataset.eliminarDetall, body, facturaId, tipusDocument, producteId));
   });
+  contenidor.querySelectorAll('[data-editar-detall]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const l = linies.find((x) => x.id === btn.dataset.editarDetall);
+      if (l) editarLiniaProducte(body, producteId, l);
+    });
+  });
+}
+
+// Carrega una línia al formulari per editar-la (la desa altaLiniaProducte amb un update)
+function editarLiniaProducte(body, producteId, l) {
+  const form = body.querySelector(`#form-detall-producte-${producteId}`);
+  form.dataset.editar = l.id;
+  body.querySelector(`#dp-categoria-${producteId}`).value = l.categoria;
+  body.querySelector(`#dp-qualitat-${producteId}`).value = l.qualitat ?? '';
+  body.querySelector(`#dp-calibre-${producteId}`).value = l.calibre ?? '';
+  body.querySelector(`#dp-kg-${producteId}`).value = l.kg;
+  body.querySelector(`#dp-preu-kg-${producteId}`).value = l.preu_kg;
+  body.querySelector(`#dp-import-${producteId}`).value = '';
+  body.querySelector(`#dp-btn-${producteId}`).textContent = 'Desar canvis';
+  const cancel = body.querySelector(`#dp-cancel-${producteId}`);
+  cancel.style.display = '';
+  cancel.onclick = () => sortirEdicioLinia(body, producteId);
+  body.querySelector(`#dp-kg-${producteId}`).focus();
+}
+
+function sortirEdicioLinia(body, producteId) {
+  const form = body.querySelector(`#form-detall-producte-${producteId}`);
+  delete form.dataset.editar;
+  for (const id of ['qualitat', 'calibre', 'kg', 'preu-kg', 'import']) body.querySelector(`#dp-${id}-${producteId}`).value = '';
+  body.querySelector(`#dp-btn-${producteId}`).textContent = 'Afegir línia';
+  body.querySelector(`#dp-cancel-${producteId}`).style.display = 'none';
 }
 
 async function altaLiniaProducte(e, body, facturaId, tipusDocument, producteId) {
@@ -1362,25 +1395,30 @@ async function altaLiniaProducte(e, body, facturaId, tipusDocument, producteId) 
   const kg = Number(body.querySelector(`#dp-kg-${producteId}`).value) || 0;
   const preuKg = Number(body.querySelector(`#dp-preu-kg-${producteId}`).value) || 0;
 
-  if (!kg || !preuKg) return alert('Cal indicar Kg i Preu/Kg.');
+  const importText = body.querySelector(`#dp-import-${producteId}`).value;
+  const importFix = importText === '' ? null : Number(importText);
 
+  if (!kg || (!preuKg && importFix === null)) return alert('Cal indicar Kg i Preu/Kg (o Kg i Import).');
+  if (importFix !== null && !Number.isFinite(importFix)) return alert('Import no vàlid.');
+
+  // L'import del document (si s'indica) preval sobre Kg × Preu: la liquidació arrodoneix el preu a 4 decimals.
   const nova = {
-    producte_id: producteId,
     categoria,
     qualitat,
     calibre,
     kg,
     preu_kg: preuKg,
-    import: kg * preuKg,
+    import: importFix !== null ? importFix : Math.round(kg * preuKg * 100) / 100,
   };
 
-  const { error } = await supabase.from('gaco_detall_liquidacio_producte').insert(nova);
-  if (error) return alert(`Error afegint línia: ${error.message}`);
+  const form = body.querySelector(`#form-detall-producte-${producteId}`);
+  const idEditar = form.dataset.editar;
+  const { error } = idEditar
+    ? await supabase.from('gaco_detall_liquidacio_producte').update(nova).eq('id', idEditar)
+    : await supabase.from('gaco_detall_liquidacio_producte').insert({ producte_id: producteId, ...nova });
+  if (error) return alert(`Error desant la línia: ${error.message}`);
 
-  body.querySelector(`#dp-qualitat-${producteId}`).value = '';
-  body.querySelector(`#dp-calibre-${producteId}`).value = '';
-  body.querySelector(`#dp-kg-${producteId}`).value = '';
-  body.querySelector(`#dp-preu-kg-${producteId}`).value = '';
+  sortirEdicioLinia(body, producteId);
 
   await carregarLiniesProducte(body, facturaId, tipusDocument, producteId);
 }
