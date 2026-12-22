@@ -2245,3 +2245,223 @@ async function confirmarInteressosLinia(m, l, d) {
   // Flux normal: pagament amb moviment_n43_id, recàlcul d'estat i moviment conciliat.
   await vincular(m, factura.id);
 }
+// ============================================================================
+// AFEGIR AL FINAL DE js/modules/moviments/conciliacio.js
+// Pagament d'interessos d'un préstec concedit per una persona (amb retenció).
+// Reutilitza calcularInteressos i calcularRetencio, que ja s'importen de linies-socis.js.
+// Crea una despesa a Factures rebudes (base = interessos bruts, IRPF = retenció,
+// total = net pagat) i concilia el moviment pel flux normal (vincular).
+// No crea cap liquidació: això és només per a línies de crèdit.
+// ============================================================================
+
+async function obrirModalInteressosPrestec(m) {
+  const [{ data: prestecs, error }, { data: conceptes }, { data: proveidors }] = await Promise.all([
+    supabase
+      .from('gaco_prestecs')
+      .select('id, descripcio, tipus_interes, activitat, data_inici, gaco_entitats_bancaries ( nom )')
+      .eq('estat', 'actiu')
+      .order('descripcio'),
+    supabase.from('gaco_conceptes_comptables').select('id, grup, nom').eq('actiu', true).eq('tipus', 'despesa').order('grup').order('nom'),
+    supabase.from('gaco_proveidors').select('id, nom').eq('actiu', true).order('nom'),
+  ]);
+  if (error) {
+    alert('Error carregant els préstecs: ' + error.message);
+    return;
+  }
+  if (!prestecs?.length) {
+    alert("No hi ha cap préstec actiu. Dona'l d'alta a Finançament → Préstecs.");
+    return;
+  }
+
+  const total = Math.abs(m.import);
+  const opcionsConcepte = (conceptes ?? [])
+    .map((c) => `<option value="${c.id}" ${/altres pr/i.test(c.nom) ? 'selected' : ''}>${c.grup} — ${c.nom}</option>`)
+    .join('');
+
+  openModal({
+    title: `Pagament d'interessos de préstec de ${formatImport(total)}`,
+    wide: true,
+    bodyHtml: `
+      <p>${formatData(m.data_valor)} · ${etiquetaCompte(m.gaco_comptes)}</p>
+      <p>${m.concepte ?? ''}</p>
+      <div class="modal-section">
+        <label>Préstec
+          <select id="ip-prestec">
+            <option value="">Selecciona...</option>
+            ${prestecs.map((p) => `<option value="${p.id}">${p.gaco_entitats_bancaries?.nom ?? '?'} · ${p.descripcio ?? ''} (${p.tipus_interes ?? '?'} %)</option>`).join('')}
+          </select>
+        </label>
+        <label>Inici del període <input type="date" id="ip-inici" /></label>
+        <label>Fi del període <input type="date" id="ip-fi" value="${m.data_valor}" /></label>
+        <label>Retenció IRPF (%) <input type="number" step="0.01" id="ip-ret-pct" value="19" style="width:80px;" /></label>
+        <p id="ip-calc" style="font-size:13px;"></p>
+      </div>
+      <div class="modal-section">
+        <label>Interessos bruts (€) <input type="number" step="0.01" id="ip-interessos" /></label>
+        <p id="ip-quadre" style="font-size:13px;"></p>
+      </div>
+      <div class="modal-section">
+        <label>Persona o proveïdor (nom)
+          <input type="text" id="ip-nom" list="dl-ip-proveidors" placeholder="p. ex. JVN" />
+          <datalist id="dl-ip-proveidors">${(proveidors ?? []).map((p) => `<option value="${p.nom}"></option>`).join('')}</datalist>
+        </label>
+        <label>Concepte de la despesa
+          <select id="ip-concepte"><option value="">Selecciona...</option>${opcionsConcepte}</select></label>
+        <label>Núm. de document <input type="text" id="ip-num" /></label>
+        <label>Activitat
+          <select id="ip-activitat">
+            <option value="comuna">Comuna</option>
+            <option value="fruita_cereal">Fruita/cereal</option>
+            <option value="serveis">Serveis</option>
+          </select></label>
+      </div>
+      <p style="font-size:13px; color: var(--gaco-text-secondary);">
+        Es crea una despesa a Factures rebudes (interessos bruts, IRPF = retenció, total = net pagat) i es concilia aquest moviment.
+        No toca el capital ni les quotes del préstec. La retenció es paga a Hisenda (model 123) amb un moviment a part.
+      </p>
+      <button type="button" id="btn-ip-crear">Crear i conciliar</button>
+    `,
+    onMount: (body) => {
+      const g = (id) => body.querySelector(id).value;
+      const sel = body.querySelector('#ip-prestec');
+      let autoNum = '';
+
+      const prestecTriat = () => prestecs.find((x) => x.id === sel.value) ?? null;
+
+      function pintarQuadre() {
+        const el = body.querySelector('#ip-quadre');
+        const brut = g('#ip-interessos') === '' ? null : parseFloat(g('#ip-interessos'));
+        const pct = parseFloat(g('#ip-ret-pct')) || 0;
+        if (brut === null) {
+          el.innerHTML = '';
+          return null;
+        }
+        const ret = calcularRetencio(brut, pct);
+        const net = Math.round((brut - ret) * 100) / 100;
+        const dif = Math.round((total - net) * 100) / 100;
+        el.innerHTML = `Retenció ${formatImport(ret)} · net a pagar <strong>${formatImport(net)}</strong> · moviment ${formatImport(total)} ${
+          Math.abs(dif) < 0.015 ? '✔' : `<strong style="color:#b00020;">⚠ diferència ${formatImport(dif)}</strong>`
+        }`;
+        return { ret, net, dif, pct };
+      }
+
+      async function recalcular() {
+        const p = prestecTriat();
+        const elCalc = body.querySelector('#ip-calc');
+        if (!p || !g('#ip-inici') || !g('#ip-fi') || g('#ip-fi') < g('#ip-inici')) {
+          elCalc.textContent = '';
+          return;
+        }
+        const { data: movs } = await supabase.from('gaco_moviments_n43').select('data_valor, import').eq('prestec_id', p.id);
+        const calc = calcularInteressos(movs ?? [], g('#ip-inici'), g('#ip-fi'), Number(p.tipus_interes), 365);
+        elCalc.innerHTML = `${calc.dies} dies · números ${formatImport(calc.numeros)} · màxim disposat ${formatImport(calc.maxDispost)} → interessos calculats <strong>${formatImport(calc.interessos)}</strong> (orientatiu: canvia'ls si el banc o el document en diu un altre)`;
+        body.querySelector('#ip-interessos').value = calc.interessos;
+        if (!g('#ip-num') || g('#ip-num') === autoNum) {
+          autoNum = `INT ${p.descripcio ?? 'PRESTEC'} ${g('#ip-fi').slice(0, 4)}`;
+          body.querySelector('#ip-num').value = autoNum;
+        }
+        pintarQuadre();
+      }
+
+      sel.addEventListener('change', async () => {
+        const p = prestecTriat();
+        if (p) {
+          if (p.activitat) body.querySelector('#ip-activitat').value = p.activitat;
+          const { data: movs } = await supabase.from('gaco_moviments_n43').select('data_valor').eq('prestec_id', p.id);
+          const primer = (movs ?? []).map((x) => x.data_valor).sort()[0] ?? p.data_inici ?? '';
+          body.querySelector('#ip-inici').value = primer;
+        }
+        await recalcular();
+      });
+      ['#ip-inici', '#ip-fi'].forEach((id) => body.querySelector(id).addEventListener('change', recalcular));
+      body.querySelector('#ip-interessos').addEventListener('input', pintarQuadre);
+      body.querySelector('#ip-ret-pct').addEventListener('input', pintarQuadre);
+
+      body.querySelector('#btn-ip-crear').addEventListener('click', async () => {
+        const p = prestecTriat();
+        const brut = g('#ip-interessos') === '' ? null : parseFloat(g('#ip-interessos'));
+        const nom = g('#ip-nom').trim();
+        if (!p) return alert('Cal triar un préstec.');
+        if (!g('#ip-inici') || !g('#ip-fi') || g('#ip-fi') < g('#ip-inici')) return alert('Cal indicar un període vàlid.');
+        if (brut === null || !(brut > 0)) return alert('Cal indicar els interessos bruts.');
+        if (!nom) return alert('Cal indicar la persona o el proveïdor.');
+        if (!g('#ip-concepte')) return alert('Cal triar el concepte de la despesa.');
+        const q = pintarQuadre();
+        if (Math.abs(q.dif) >= 0.015 && !confirm(`El net calculat (${formatImport(q.net)}) no coincideix amb el moviment (${formatImport(total)}). Continuar igualment?`)) return;
+        body.querySelector('#btn-ip-crear').disabled = true;
+        const prov = (proveidors ?? []).find((x) => x.nom.toLowerCase() === nom.toLowerCase());
+        await confirmarInteressosPrestec(m, p, {
+          inici: g('#ip-inici'),
+          fi: g('#ip-fi'),
+          brut,
+          pct: q.pct,
+          retencio: q.ret,
+          net: q.net,
+          proveidorId: prov?.id ?? null,
+          proveidorNom: nom,
+          concepteId: g('#ip-concepte'),
+          num: g('#ip-num').trim() || null,
+          activitat: g('#ip-activitat'),
+        });
+      });
+    },
+  });
+}
+
+async function confirmarInteressosPrestec(m, p, d) {
+  const { data: factura, error } = await supabase
+    .from('gaco_factures_rebudes')
+    .insert({
+      tipus_factura: 'despesa',
+      proveidor_id: d.proveidorId,
+      contrapart_nom: d.proveidorId ? null : d.proveidorNom,
+      num_factura: d.num,
+      data_factura: m.data_valor,
+      data_recepcio: m.data_valor,
+      activitat: d.activitat,
+      exercici: Number(m.data_valor.slice(0, 4)),
+      imprevist: false,
+      confirming_id: null,
+      base_imposable: d.brut,
+      iva: 0,
+      suplits: 0,
+      irpf_pct: d.pct,
+      irpf: d.retencio,
+      total: d.net,
+      import_pagat: 0,
+      import_pendent: d.net,
+      estat: 'pendent',
+      forma_pagament: 'compte_bancari',
+      compte_bancari_id: m.compte_id,
+    })
+    .select('id')
+    .single();
+  if (error) {
+    alert('Error creant la despesa: ' + error.message);
+    return;
+  }
+
+  const { error: errLinia } = await supabase.from('gaco_detall_factures_rebudes').insert({
+    factura_id: factura.id,
+    categoria_id: d.concepteId,
+    descripcio: `Interessos préstec ${p.descripcio ?? ''} ${formatData(d.inici)} - ${formatData(d.fi)}`,
+    quantitat: 1,
+    preu_unitari: d.brut,
+    descompte_pct: null,
+    import_base: d.brut,
+    import_descompte: null,
+    total_linia: d.brut,
+    iva_pct: 0,
+    iva: 0,
+    proveidor_suplit_id: null,
+    immobilitzat_id: null,
+  });
+  if (errLinia) {
+    await supabase.from('gaco_factures_rebudes').delete().eq('id', factura.id); // no deixar una despesa sense línia
+    alert('Error creant la línia de la despesa: ' + errLinia.message);
+    return;
+  }
+
+  // Flux normal: pagament amb moviment_n43_id, recàlcul d'estat i moviment conciliat.
+  await vincular(m, factura.id);
+}
