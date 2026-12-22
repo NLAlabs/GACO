@@ -423,7 +423,7 @@ async function crearFacturaDesDeModal(body, tipus) {
 function seleccionarBlocB(f) {
   if (f.tipus_document === 'pressupost') return htmlSeccioBPressupost(f);
   if (TIPUS_AMB_LINIES.includes(f.tipus_document)) return htmlSeccioB();
-  return htmlSeccioBProductes();
+  return htmlSeccioBProductes(f);
 }
 
 async function obrirModalFactura(id) {
@@ -552,7 +552,7 @@ function htmlSeccioBPressupost(f) {
 
 const TIPUS_CALCUL_PRODUCTE = ['fruita', 'cereal'];
 
-function htmlSeccioBProductes() {
+function htmlSeccioBProductes(f) {
   return `
     <div class="modal-section">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:4px;">
@@ -570,7 +570,90 @@ function htmlSeccioBProductes() {
         </div>
       </form>
     </div>
+    ${f?.tipus_document === 'liquidacio_agraria' ? htmlPanellTotals(f) : ''}
   `;
+}
+
+// Totals de la liquidació i comparació amb el document de la cooperativa.
+// Mode nou: s'activa quan "Bestreta ja facturada (base)" té valor (0 si no n'hi ha).
+//   base facturada = base bruta (suma del detall) − bestreta (base) − fons adversitat
+//   IVA = base facturada × % IVA; total = base facturada + IVA
+// Mode antic (camp buit): base completa i bestreta/fons restats després de l'IVA.
+const r2c = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+function htmlPanellTotals(f) {
+  const v = (x) => (x === null || x === undefined ? '' : x);
+  return `
+    <div class="modal-section" id="panell-totals">
+      <p class="modal-section-title">Totals i comparació amb el document</p>
+      <p style="font-size:12px; color:var(--gaco-text-secondary); margin:0 0 8px;">
+        Omple la bestreta (en base; 0 si no n'hi ha) per calcular la factura com la cooperativa: base bruta − bestreta − fons, amb l'IVA sobre la diferència.
+        El fons d'adversitat és al camp de dalt (secció A). Amb la bestreta buida, la liquidació es calcula com abans.
+      </p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end; margin-bottom:8px;">
+        ${camp('Bestreta ja facturada, en base (€)', `<input type="number" step="0.01" id="pt-bestreta" value="${v(f.import_bestreta_base)}" style="width:150px;" />`)}
+        ${camp('Document: base bruta', `<input type="number" step="0.01" id="pt-c-bruta" value="${v(f.ctrl_base_bruta)}" style="width:120px;" />`)}
+        ${camp('Document: total brut (base)', `<input type="number" step="0.01" id="pt-c-base" value="${v(f.ctrl_base)}" style="width:120px;" />`)}
+        ${camp('Document: IVA', `<input type="number" step="0.01" id="pt-c-iva" value="${v(f.ctrl_iva)}" style="width:110px;" />`)}
+        ${camp('Document: total factura', `<input type="number" step="0.01" id="pt-c-total" value="${v(f.ctrl_total)}" style="width:120px;" />`)}
+        <button type="button" id="pt-desar">Desar totals</button>
+      </div>
+      <div id="pt-taula"></div>
+    </div>
+  `;
+}
+
+function pintarComparacio(body, c) {
+  const el = body?.querySelector('#pt-taula') ?? document.getElementById('pt-taula');
+  if (!el) return;
+  const fila = (nom, gaco, doc, negatiu = false) => {
+    const g = negatiu ? -gaco : gaco;
+    const tens = doc !== null && doc !== undefined && doc !== '';
+    const dif = tens ? r2c(g - Number(doc)) : null;
+    const ok = tens && Math.abs(dif) <= 0.02;
+    return `<tr>
+      <td>${nom}</td>
+      <td style="text-align:right;">${formatImport(g)}</td>
+      <td style="text-align:right;">${tens ? formatImport(Number(doc)) : '—'}</td>
+      <td style="text-align:right; ${tens ? (ok ? 'color:#2e7d32;' : 'color:#b00020; font-weight:bold;') : ''}">${tens ? (ok ? '✔' : formatImport(dif)) : ''}</td>
+    </tr>`;
+  };
+  el.innerHTML = `
+    <table style="width:100%; font-size:13px; border-collapse:collapse;">
+      <thead><tr><th style="text-align:left;">Concepte</th><th style="text-align:right;">GACO (detall)</th><th style="text-align:right;">Document</th><th style="text-align:right;">Diferència</th></tr></thead>
+      <tbody>
+        ${fila('Base bruta (suma del detall)', c.baseBruta, c.ctrl.ctrl_base_bruta)}
+        ${c.nou ? fila('− Bestreta (base)', c.bestretaBase, null, true) : ''}
+        ${c.nou ? fila('− Fons adversitat', c.fons, null, true) : ''}
+        ${fila(c.nou ? 'Base facturada' : 'Base (mode antic)', c.baseFact, c.ctrl.ctrl_base)}
+        ${fila('IVA', c.iva, c.ctrl.ctrl_iva)}
+        ${fila('Total factura', c.total, c.ctrl.ctrl_total)}
+      </tbody>
+    </table>
+    <p style="font-size:12px; color:var(--gaco-text-secondary); margin:4px 0 0;">${c.nou ? 'Mode nou (bestreta en base).' : 'Mode antic: bestreta i fons es resten després de l\'IVA.'} Es perdonen diferències de fins a 0,02 € (arrodoniments).</p>
+  `;
+}
+
+function activarPanellTotals(body, f) {
+  body.querySelector('#pt-desar')?.addEventListener('click', async () => {
+    const num = (id) => {
+      const t = body.querySelector(id).value;
+      return t === '' ? null : Number(t);
+    };
+    const { error } = await supabase
+      .from('gaco_factures_emeses')
+      .update({
+        import_bestreta_base: num('#pt-bestreta'),
+        ctrl_base_bruta: num('#pt-c-bruta'),
+        ctrl_base: num('#pt-c-base'),
+        ctrl_iva: num('#pt-c-iva'),
+        ctrl_total: num('#pt-c-total'),
+      })
+      .eq('id', f.id);
+    if (error) return alert(`Error desant els totals (has executat l'ALTER TABLE?): ${error.message}`);
+    const { data: productes } = await supabase.from('gaco_liquidacio_productes').select('*').eq('factura_id', f.id);
+    await recalcularCapceleraAgraria(f.id, productes ?? []);
+  });
 }
 
 function htmlDetallProducteFruita(p, tipusDocument) {
@@ -720,6 +803,7 @@ function vincularModalFactura(body, f) {
   } else if (TIPUS_AGRARIS.includes(f.tipus_document)) {
     body.querySelector('#form-producte').addEventListener('submit', (e) => altaProducte(e, body, f.id, f.tipus_document));
     carregarProductes(body, f.id, f.tipus_document);
+    if (f.tipus_document === 'liquidacio_agraria') activarPanellTotals(body, f);
   }
 
   body.querySelector('#btn-desar-factura').addEventListener('click', () => desarCapcalera(body, f));
@@ -1522,42 +1606,70 @@ async function recalcularCapceleraAgraria(facturaId, productes) {
   let baseImposable = 0;
   let iva = 0;
   let importNet = 0;
+  let sumaPct = 0;
+  let bestretesPost = 0;
 
   for (const p of productes) {
-    if (p.tipus_calcul === 'cereal') {
-      baseImposable += Number(p.base_imposable) || 0;
-    } else {
-      baseImposable += (Number(p.import_comercial) || 0) + (Number(p.import_no_comercial) || 0);
-    }
+    const baseP =
+      p.tipus_calcul === 'cereal'
+        ? Number(p.base_imposable) || 0
+        : (Number(p.import_comercial) || 0) + (Number(p.import_no_comercial) || 0);
+    baseImposable += baseP;
+    sumaPct += baseP * (Number(p.iva_pct ?? 4) || 0);
     iva += Number(p.iva) || 0; // ara també es calcula per a fruita, no només cereal
     importNet += Number(p.import_net) || 0;
+    bestretesPost += Number(p.import_bestreta) || 0;
   }
 
-  const { data: capcalera } = await supabase
-    .from('gaco_factures_emeses')
-    .select('import_fons_adversitat, import_cobrat')
-    .eq('id', facturaId)
-    .single();
+  const { data: capcalera } = await supabase.from('gaco_factures_emeses').select('*').eq('id', facturaId).single();
 
   const fonsAdversitat = Number(capcalera?.import_fons_adversitat) || 0;
-  const total = importNet - fonsAdversitat;
   const importCobrat = Number(capcalera?.import_cobrat) || 0;
+  const baseBruta = r2c(baseImposable);
+
+  // Mode nou (bestreta en base informada): base facturada = bruta − bestreta − fons; IVA sobre la diferència.
+  // Mode antic: base completa i bestreta/fons restats després de l'IVA (com sempre).
+  const nou = capcalera?.import_bestreta_base !== null && capcalera?.import_bestreta_base !== undefined;
+  let baseFact = baseBruta;
+  let total;
+  if (nou) {
+    const bestretaBase = Number(capcalera.import_bestreta_base) || 0;
+    baseFact = r2c(baseBruta - bestretaBase - fonsAdversitat);
+    const pct = baseBruta ? sumaPct / baseBruta : 4;
+    iva = r2c((baseFact * pct) / 100);
+    total = r2c(baseFact + iva + bestretesPost); // bestretesPost: aportació de capital dels cereals, si n'hi ha
+  } else {
+    total = importNet - fonsAdversitat;
+  }
   const importPendent = total - importCobrat;
 
   const totalsEl = document.getElementById('totals-productes');
   if (totalsEl) {
-    totalsEl.textContent = `Base: ${formatImport(baseImposable)} · IVA: ${formatImport(iva)} · Total: ${formatImport(total)}`;
+    totalsEl.textContent = `Base: ${formatImport(baseFact)} · IVA: ${formatImport(iva)} · Total: ${formatImport(total)}`;
   }
 
   const { error } = await supabase
     .from('gaco_factures_emeses')
-    .update({ base_imposable: baseImposable, iva, total, import_pendent: importPendent })
+    .update({ base_imposable: baseFact, iva, total, import_pendent: importPendent })
     .eq('id', facturaId);
 
   if (error) console.error('Error actualitzant capçalera agrària:', error);
 
   const resumEl = document.getElementById('resum-cobrament');
   if (resumEl) resumEl.textContent = `Cobrat: ${formatImport(importCobrat)} · Pendent: ${formatImport(importPendent)}`;
+
+  if (capcalera?.tipus_document === 'liquidacio_agraria') {
+    pintarComparacio(document, {
+      nou,
+      baseBruta,
+      bestretaBase: nou ? Number(capcalera.import_bestreta_base) || 0 : 0,
+      fons: fonsAdversitat,
+      baseFact,
+      iva: r2c(iva),
+      total: r2c(total),
+      ctrl: capcalera,
+    });
+  }
 }
 
 // -----------------------------------------------------------------------
