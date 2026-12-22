@@ -115,11 +115,15 @@ function pintar() {
           <p class="inici-gran">${fImport(totViu)}</p>
           <p class="inici-sub">Retornat fins ara: ${fImport(totRet)}${totApl > 0.005 ? ` · Aplicat a adversitats (no retornat): ${fImport(totApl)}` : ''}</p>
         </div>
-        <button type="button" id="btn-nova-fons" style="background:var(--gaco-accent); color:#fff; border:none; border-radius:var(--gaco-radius); padding:8px 14px; cursor:pointer;">+ Nova fila</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="btn-importar-fons">Importar de les liquidacions</button>
+          <button type="button" id="btn-nova-fons" style="background:var(--gaco-accent); color:#fff; border:none; border-radius:var(--gaco-radius); padding:8px 14px; cursor:pointer;">+ Nova fila</button>
+        </div>
       </div>
       <p class="inici-sub">Seguiment fora de balanç: no entra a Informes ni a Tresoreria. Les liquidacions porten la retenció al full de detall; la factura només mostra el net.
       Campanya = any de tancament, com a SAO. El retorn previst és una extrapolació (retorn de la 2021 al juliol del 2026): confirma el termini amb la cooperativa.
-      Si el retorn és inferior al retingut, la diferència es considera aplicada a adversitats i no s'espera cap retorn d'aquesta part.</p>
+      Si el retorn és inferior al retingut, la diferència es considera aplicada a adversitats i no s'espera cap retorn d'aquesta part.
+      "Importar de les liquidacions" crea les files de les liquidacions de Factures emeses que tenen Fons d'Adversitat (una fila per liquidació) i salta les que ja hi són.</p>
     </div>
     <div class="hist-taula-wrap"><table class="hist-taula">
       <thead><tr><th>Fruita</th><th class="dr">Retingut</th><th>Estat</th><th>Document / notes</th><th></th></tr></thead>
@@ -128,9 +132,79 @@ function pintar() {
   `;
 
   contenidor.querySelector('#btn-nova-fons').addEventListener('click', () => formulari(null));
+  contenidor.querySelector('#btn-importar-fons').addEventListener('click', importarDeLiquidacions);
   contenidor.querySelectorAll('[data-editar]').forEach((b) =>
     b.addEventListener('click', () => formulari(files.find((x) => x.id === b.dataset.editar)))
   );
+}
+
+// Crea files a partir de les liquidacions agràries de Factures emeses que porten import_fons_adversitat.
+// Una fila per liquidació (el fons es retén per document, no per fruita). Salta les ja existents:
+// mateix número de document dins del document d'origen d'una fila, o mateixa campanya i import.
+const norm = (t) => String(t ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+async function importarDeLiquidacions() {
+  try {
+    const { data: liqs, error } = await supabase
+      .from('gaco_factures_emeses')
+      .select('id, num_document, data_document, estat, import_fons_adversitat, client:gaco_clients(nom)')
+      .eq('tipus_document', 'liquidacio_agraria')
+      .gt('import_fons_adversitat', 0)
+      .order('data_document');
+    if (error) throw error;
+
+    const ids = (liqs ?? []).map((l) => l.id);
+    const fruitesPer = new Map();
+    if (ids.length) {
+      const { data: prods, error: errP } = await supabase.from('gaco_liquidacio_productes').select('factura_id, fruita, tipus_calcul').in('factura_id', ids);
+      if (errP) throw errP;
+      for (const p of prods ?? []) {
+        if (p.tipus_calcul !== 'fruita') continue;
+        const set = fruitesPer.get(p.factura_id) ?? [];
+        const nom = String(p.fruita ?? '').trim().toLowerCase();
+        if (nom && !set.includes(nom)) set.push(nom);
+        fruitesPer.set(p.factura_id, set);
+      }
+    }
+
+    const noves = [];
+    const saltades = [];
+    for (const l of liqs ?? []) {
+      const num = norm(l.num_document);
+      const imp = r2(Number(l.import_fons_adversitat));
+      const campanya = String(l.data_document).slice(0, 4);
+      const jaHi = files.some(
+        (f) => (num && norm(f.document_origen).includes(num)) || (f.campanya === campanya && Math.abs(Number(f.import_retingut) - imp) < 0.005)
+      );
+      if (jaHi) {
+        saltades.push(l.num_document ?? '(sense número)');
+        continue;
+      }
+      noves.push({
+        campanya,
+        fruita: (fruitesPer.get(l.id) ?? []).join(' + ') || 'sense detall',
+        import_retingut: imp,
+        document_origen: `Liquidació ${l.num_document ?? 's/n'} (${fData(l.data_document)})${l.client?.nom ? ' · ' + l.client.nom : ''}`,
+        estat: 'viu',
+        notes: l.estat === 'esborrany' ? 'Liquidació encara en esborrany: revisa l\'import.' : null,
+        _estat: l.estat,
+      });
+    }
+
+    if (!noves.length) {
+      return alert(`No hi ha cap liquidació nova amb fons d'adversitat.${saltades.length ? `\nJa hi eren: ${saltades.join(', ')}.` : ''}`);
+    }
+    const llista = noves
+      .map((n) => `${n.campanya} · ${n.fruita} · ${fImport(n.import_retingut)} · ${n.document_origen}${n._estat === 'esborrany' ? ' (ESBORRANY)' : ''}`)
+      .join('\n');
+    if (!confirm(`Es crearan ${noves.length} files:\n\n${llista}\n\nContinuar?`)) return;
+
+    const { error: errI } = await supabase.from('gaco_fons_adversitat').insert(noves.map(({ _estat, ...n }) => n));
+    if (errI) throw errI;
+    await render();
+  } catch (err) {
+    alert("No s'ha pogut importar: " + (err.message ?? err));
+  }
 }
 
 function formulari(f) {
