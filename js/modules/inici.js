@@ -21,6 +21,8 @@ const sumaDies = (s, k) => {
   d.setUTCDate(d.getUTCDate() + k);
   return d.toISOString().slice(0, 10);
 };
+// Caixa = comptes corrents + pòlisses amb saldo a favor (números negres). Una pòlissa disposada (saldo negatiu) no resta de la caixa.
+const aFavorPolisses = (comptes) => r2((comptes ?? []).filter((c) => c.tipus === 'credit' && c.saldo !== null && c.saldo > 0).reduce((s, c) => s + c.saldo, 0));
 const errorCard = (nom) => `<div class="card"><p class="error">No s'ha pogut carregar ${nom}. Has executat l'SQL de les vistes d'Inici?</p></div>`;
 
 // ---------- Dades ----------
@@ -88,11 +90,13 @@ function htmlPolissa(c) {
     nota =
       disponible < 0
         ? `<span class="inici-text-perill">Excedit de ${fImport(-disponible)} sobre el límit de ${fImport(c.limit)}</span>`
-        : `<span class="${color(cls)}">Disponible ${fImport(disponible)} sobre ${fImport(c.limit)}</span>`;
+        : c.saldo > 0
+          ? `<span style="color:#2e7d32;">Saldo a favor · disponible ${fImport(disponible)} sobre el límit de ${fImport(c.limit)}</span>`
+          : `<span class="${color(cls)}">Disponible ${fImport(disponible)} sobre ${fImport(c.limit)}</span>`;
     barra = `<div class="inici-bar ${cls}"><div style="width:${pct.toFixed(1)}%"></div></div>`;
   }
   return `<div>
-    <div class="inici-fila"><span>${esc(c.descripcio ?? c.num_compte)} <span class="inici-sub">· ${fData(c.dataSaldo)}</span></span><strong class="${color(cls)}">${fImport(c.saldo)}</strong></div>
+    <div class="inici-fila"><span>${esc(c.descripcio ?? c.num_compte)} <span class="inici-sub">· ${fData(c.dataSaldo)}</span></span><strong class="${color(cls)}" ${c.saldo > 0 ? 'style="color:#2e7d32;"' : ''}>${fImport(c.saldo)}</strong></div>
     ${barra}<div class="inici-sub">${nota}</div></div>`;
 }
 
@@ -101,11 +105,13 @@ function htmlCaixa(comptes) {
   const amb = comptes.filter((c) => c.saldo !== null);
   const corrents = amb.filter((c) => c.tipus !== 'credit');
   const polisses = amb.filter((c) => c.tipus === 'credit');
-  const liquid = r2(corrents.reduce((s, c) => s + c.saldo, 0));
+  const liquidCorrents = r2(corrents.reduce((s, c) => s + c.saldo, 0));
+  const favor = aFavorPolisses(comptes);
+  const liquid = r2(liquidCorrents + favor);
   return `<div class="card">
     <p class="inici-etiq">Caixa</p>
     <p class="inici-gran">${fImport(liquid)}</p>
-    <p class="inici-sub">líquid als comptes corrents</p>
+    <p class="inici-sub">${favor > 0 ? `comptes corrents (${fImport(liquidCorrents)}) + pòlisses amb saldo a favor (${fImport(favor)})` : 'líquid als comptes corrents'}</p>
     ${corrents.map((c) => `<div class="inici-fila"><span>${esc(c.descripcio ?? c.num_compte)} <span class="inici-sub">· ${fData(c.dataSaldo)}</span></span><strong>${fImport(c.saldo)}</strong></div>`).join('')}
     ${polisses.length ? `<p class="inici-etiq" style="margin-top:6px;">Pòlisses</p>${polisses.map(htmlPolissa).join('')}` : ''}
   </div>`;
@@ -266,7 +272,7 @@ export async function render() {
     carregarFons().catch((e) => (console.warn('fons', e), null)),
   ]);
 
-  const liquid = r2((caixa ?? []).filter((c) => c.tipus !== 'credit' && c.saldo !== null).reduce((s, c) => s + c.saldo, 0));
+  const liquid = r2((caixa ?? []).filter((c) => c.tipus !== 'credit' && c.saldo !== null).reduce((s, c) => s + c.saldo, 0) + aFavorPolisses(caixa));
   const revisar = htmlRevisar(pend);
   const persones = htmlTreballadors(treb);
   const fonsHtml = htmlFons(fons);
